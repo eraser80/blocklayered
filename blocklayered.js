@@ -483,13 +483,15 @@ function reloadContent(params_plus)
 				n = '&n=' + option.value;
 		});
 	}
+	// Add a timestamp rounded to 10-minute intervals to enable browser caching that refreshes every 10 minutes
+	var cacheTimestamp = Math.floor(Date.now() / 600000);
 	ajaxQuery = $.ajax(
 	{
 		type: 'GET',
 		url: baseDir + 'modules/blocklayered/blocklayered-ajax.php',
-		data: data+params_plus+n,
+		data: data+params_plus+n+'&_cache='+cacheTimestamp,
 		dataType: 'json',
-		cache: false, // @todo see a way to use cache and to add a timestamps parameter to refresh cache each 10 minutes for example
+		cache: true,
 		success: function(result)
 		{
 			if (result.meta_description != '')
