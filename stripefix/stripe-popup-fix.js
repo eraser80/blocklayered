@@ -274,6 +274,22 @@
     startNetworkIntercept();
     /* Also watch for Stripe inline elements (card payments) */
     watchForStripeElement();
+
+    /* Safety net: if after 5 seconds the popup is still showing
+       "Processing your order..." and nothing else happened,
+       force-close it and scroll to wherever Stripe rendered */
+    setTimeout(function () {
+      if (alreadyHandled) return; /* already resolved */
+      var popup = findProcessingPopup();
+      if (!popup) return; /* popup already gone */
+      alreadyHandled = true;
+      stopIntercept();
+      closePopup(popup);
+      /* Scroll to Stripe form if present, otherwise top of payment section */
+      var target = findStripeElement()
+        || document.querySelector('#payment-element, [id*="stripe"], .payment-options, #js-checkout-payment');
+      if (target) scrollToElement(target);
+    }, 5000);
   }
 
   function hookPayButton() {
