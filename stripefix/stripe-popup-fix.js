@@ -218,6 +218,47 @@
 
   var alreadyHandled = false;
 
+  /* ------------------------------------------------------------------
+   * Inject a "Paga ora" submit button below the Stripe form.
+   * Called when Stripe renders OUTSIDE the popup (Chrome flow).
+   * The Stripe module's own form submit handler calls confirmPayment().
+   * ------------------------------------------------------------------ */
+  function injectPayButton(stripeForm) {
+    if (!stripeForm) return;
+    /* Don't inject twice */
+    if (stripeForm.querySelector('.stripefix-pay-btn')) return;
+    /* Don't inject if a submit button already exists and is visible */
+    var existing = stripeForm.querySelector('button[type="submit"], input[type="submit"], [id*="submit"], [class*="submit"]');
+    if (existing && existing.offsetParent !== null) return;
+
+    var btn = document.createElement('button');
+    btn.type = 'submit';
+    btn.className = 'stripefix-pay-btn';
+    btn.textContent = 'Paga ora';
+
+    /* Style to match the site's green button */
+    btn.style.cssText = [
+      'display:block',
+      'width:100%',
+      'margin-top:16px',
+      'padding:14px 24px',
+      'background:#6b8c3e',   /* green matching site */
+      'color:#fff',
+      'font-size:14px',
+      'font-weight:700',
+      'letter-spacing:.1em',
+      'text-transform:uppercase',
+      'border:none',
+      'border-radius:4px',
+      'cursor:pointer'
+    ].join(';');
+
+    btn.addEventListener('mouseover', function () { btn.style.opacity = '0.85'; });
+    btn.addEventListener('mouseout',  function () { btn.style.opacity = '1'; });
+
+    stripeForm.appendChild(btn);
+  }
+
   function onStripeOutsidePopup() {
     if (alreadyHandled) return;
     alreadyHandled = true;
@@ -225,8 +266,19 @@
     setTimeout(function () {
       var popup = findProcessingPopup() || findVisiblePopup();
       closePopup(popup);
-      var el = findStripeElement();
-      if (el) scrollToElement(el.closest('form, section, [id*="stripe"], [class*="stripe"]') || el);
+
+      var stripeEl = findStripeElement();
+      if (!stripeEl) return;
+
+      /* Find the parent form that Stripe's module uses for confirmPayment() */
+      var stripeForm = stripeEl.closest('form')
+        || document.querySelector('form[id*="stripe"], form[id*="payment"], #stripe-payment-form, #payment-form');
+
+      /* Inject pay button if missing */
+      injectPayButton(stripeForm || stripeEl.parentElement);
+
+      /* Scroll to payment section */
+      scrollToElement(stripeEl.closest('form, section, [id*="stripe"], [class*="stripe"]') || stripeEl);
     }, 400);
   }
 
