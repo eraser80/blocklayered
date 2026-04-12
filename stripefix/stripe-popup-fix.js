@@ -50,6 +50,15 @@
     return null;
   }
 
+  /** Find any currently visible popup (even without "Processing" text) */
+  function findVisiblePopup() {
+    var candidates = document.querySelectorAll(POPUP_SELECTORS.join(', '));
+    for (var i = 0; i < candidates.length; i++) {
+      if (candidates[i].offsetParent !== null) return candidates[i];
+    }
+    return null;
+  }
+
   function closePopup(popup) {
     if (!popup) return;
 
@@ -73,8 +82,7 @@
     popup.setAttribute('aria-hidden', 'true');
 
     var overlay = document.querySelector(
-      '.modal-backdrop, .mfp-bg, .fancybox-bg, .remodal-bg, ' +
-      '[class*="overlay"]:not([class*="stripe"])'
+      '.modal-backdrop, .mfp-bg, .fancybox-bg, .remodal-bg'
     );
     if (overlay) { overlay.style.display = 'none'; }
 
@@ -82,100 +90,118 @@
     document.body.classList.remove('modal-open', 'remodal-is-opened', 'compensate-for-scrollbar');
   }
 
-  /* Safari-safe scroll to element */
+  /* Safari-safe scroll */
   function scrollToElement(el) {
     if (!el) return;
     var top = el.getBoundingClientRect().top + window.pageYOffset - 80;
-    try {
-      window.scrollTo({ top: top, behavior: 'smooth' });
-    } catch (e) {
-      window.scrollTo(0, top);
-    }
+    try { window.scrollTo({ top: top, behavior: 'smooth' }); } catch (e) { window.scrollTo(0, top); }
   }
 
   /* ------------------------------------------------------------------
-   * Detect Stripe elements — iframes OR named containers
-   * Safari sometimes loads Stripe differently, so we check both
+   * Detect Stripe elements and whether they are inside or outside popup
+   *
+   * KEY FIX: on Safari, Stripe renders INSIDE the popup.
+   * In that case we must NOT close the popup — the customer needs
+   * to interact with the form inside it.
+   *
+   * On Chrome, Stripe renders OUTSIDE the popup (below it in the page).
+   * In that case we close the popup so the form becomes accessible.
    * ------------------------------------------------------------------ */
 
-  function stripeIsVisible() {
-    /* 1. Stripe iframes already in the DOM */
+  function findStripeElement() {
+    /* 1. Stripe iframes */
     var iframes = document.querySelectorAll('iframe');
     for (var i = 0; i < iframes.length; i++) {
-      if (/stripe\.com/i.test(iframes[i].src || '')) return true;
+      if (/stripe\.com/i.test(iframes[i].src || '')) return iframes[i];
     }
-
-    /* 2. Stripe container with actual content (not empty) */
+    /* 2. Named Stripe containers with children */
     var container = findFirst(STRIPE_CONTAINER_SELECTORS);
-    if (container && container.children.length > 0) return true;
+    if (container && container.children.length > 0) return container;
+    /* 3. Stripe-injected class names */
+    var el = document.querySelector('.__PrivateStripeElement, .StripeElement');
+    if (el) return el;
+    return null;
+  }
 
-    /* 3. Stripe-injected elements by class */
-    if (document.querySelector('.__PrivateStripeElement, .StripeElement')) return true;
+  /**
+   * Returns:
+   *   'outside' — Stripe element exists and is NOT inside the popup
+   *   'inside'  — Stripe element exists and IS inside the popup
+   *   null      — Stripe element not found yet
+   */
+  function stripePosition() {
+    var stripeEl = findStripeElement();
+    if (!stripeEl) return null;
 
-    return false;
+    var popup = findVisiblePopup();
+    if (popup && popup.contains(stripeEl)) return 'inside';
+    return 'outside';
   }
 
   /* ------------------------------------------------------------------
-   * Core: watch DOM for Stripe + close popup when ready
+   * Core handlers
    * ------------------------------------------------------------------ */
 
   var alreadyHandled = false;
 
-  function onStripeElementReady() {
+  function onStripeOutsidePopup() {
+    /* Chrome flow: Stripe rendered outside → close the blocking popup
+       and scroll to the payment form */
     if (alreadyHandled) return;
     alreadyHandled = true;
 
     setTimeout(function () {
-      var popup = findProcessingPopup();
+      var popup = findProcessingPopup() || findVisiblePopup();
       closePopup(popup);
 
-      /* On Safari scrollIntoView with smooth is unreliable — use scrollTo */
-      var stripeContainer = findFirst(STRIPE_CONTAINER_SELECTORS);
-      if (!stripeContainer) {
-        stripeContainer = document.querySelector('.__PrivateStripeElement, .StripeElement');
-        if (stripeContainer) stripeContainer = stripeContainer.closest('form, section, div') || stripeContainer;
+      var stripeEl = findStripeElement();
+      if (stripeEl) {
+        var target = stripeEl.closest('form, section, #payment-element, [id*="stripe"]') || stripeEl;
+        scrollToElement(target);
       }
-      scrollToElement(stripeContainer);
     }, 400);
   }
+
+  function onStripeInsidePopup() {
+    /* Safari flow: Stripe rendered inside popup → do nothing.
+       The popup is already showing the form correctly.
+       The customer fills in the card details and clicks PAGARE. */
+    if (alreadyHandled) return;
+    alreadyHandled = true;
+    /* Nothing to do — form is already visible inside the popup */
+  }
+
+  /* ------------------------------------------------------------------
+   * Watch DOM for Stripe elements after PAGARE is clicked
+   * ------------------------------------------------------------------ */
 
   function watchForStripeElement() {
     alreadyHandled = false;
 
-    /* Already present? (Safari may render synchronously) */
-    if (stripeIsVisible()) {
-      onStripeElementReady();
-      return;
-    }
+    /* Check immediately (Safari may render synchronously) */
+    var pos = stripePosition();
+    if (pos === 'outside') { onStripeOutsidePopup(); return; }
+    if (pos === 'inside')  { onStripeInsidePopup();  return; }
 
-    var observer = new MutationObserver(function (mutations) {
-      if (stripeIsVisible()) {
-        observer.disconnect();
-        onStripeElementReady();
-      }
+    /* MutationObserver */
+    var observer = new MutationObserver(function () {
+      var p = stripePosition();
+      if (p === 'outside') { observer.disconnect(); clearInterval(poll); onStripeOutsidePopup(); }
+      if (p === 'inside')  { observer.disconnect(); clearInterval(poll); onStripeInsidePopup(); }
     });
-
     observer.observe(document.body, { childList: true, subtree: true, attributes: true });
 
-    /* Fallback polling — Safari sometimes misses MutationObserver events
-       for cross-origin iframes. Check every 300 ms for up to 15 seconds. */
+    /* Polling fallback (Safari cross-origin iframe MutationObserver gaps) */
     var attempts = 0;
     var poll = setInterval(function () {
       attempts++;
-      if (stripeIsVisible()) {
-        clearInterval(poll);
-        observer.disconnect();
-        onStripeElementReady();
-        return;
-      }
-      if (attempts >= 50) clearInterval(poll); /* stop after 15 s */
+      var p = stripePosition();
+      if (p === 'outside') { clearInterval(poll); observer.disconnect(); onStripeOutsidePopup(); return; }
+      if (p === 'inside')  { clearInterval(poll); observer.disconnect(); onStripeInsidePopup(); return; }
+      if (attempts >= 50)  { clearInterval(poll); observer.disconnect(); }
     }, 300);
 
-    /* Hard stop */
-    setTimeout(function () {
-      observer.disconnect();
-      clearInterval(poll);
-    }, 30000);
+    setTimeout(function () { observer.disconnect(); clearInterval(poll); }, 30000);
   }
 
   /* ------------------------------------------------------------------
@@ -191,19 +217,16 @@
       );
 
       if (!payBtn) {
-        var allButtons = document.querySelectorAll('button, a[href="#"], a[href="javascript:void(0)"]');
-        for (var i = 0; i < allButtons.length; i++) {
-          var btn = allButtons[i];
-          if (/\d+[,.]?\d*\s*€/.test(btn.textContent) && btn.offsetParent !== null) {
-            payBtn = btn;
-            break;
+        var all = document.querySelectorAll('button, a[href="#"], a[href="javascript:void(0)"]');
+        for (var i = 0; i < all.length; i++) {
+          if (/\d+[,.]?\d*\s*€/.test(all[i].textContent) && all[i].offsetParent !== null) {
+            payBtn = all[i]; break;
           }
         }
       }
 
       if (payBtn && !payBtn._stripeFixHooked) {
         payBtn._stripeFixHooked = true;
-        /* Use both click and touchend for Safari on iOS */
         ['click', 'touchend'].forEach(function (evt) {
           payBtn.addEventListener(evt, function () {
             watchForStripeElement();
