@@ -1,53 +1,10 @@
-/**
- * Stripe Popup Fix for PrestaShop + The Checkout module
- *
- * Problem:
- *   When "Paga con carta di credito" (Stripe) is selected as payment method,
- *   clicking "Conferma Ordine" triggers The Checkout module's confirmation
- *   popup (showing the shop logo + "PAGARE X €" button).
- *
- *   After clicking "PAGARE", the order is created and Stripe renders its
- *   Payment Element **inline on the page** — but the popup stays open
- *   showing "Processing your order...", completely blocking the payment form.
- *   The customer sees a spinner, gets confused, and abandons the cart.
- *
- * Root cause:
- *   The Checkout module's popup flow and Stripe's inline Payment Element
- *   rendering are incompatible:
- *   - The popup expects payment to happen inside itself (redirect or iframe).
- *   - Stripe's Payment Element renders in the page DOM, outside the popup.
- *
- * Fix:
- *   After the PAGARE button is clicked, watch the DOM for Stripe's payment
- *   element (iframes injected by Stripe.js). As soon as they appear, close
- *   the popup and scroll smoothly to the payment form so the customer can
- *   complete the payment.
- *
- * Installation:
- *   Add this script to your PrestaShop theme's custom JS, or enqueue it via
- *   a small custom module using hookDisplayBeforeBodyClosingTag / hookFooter.
- *   It must load AFTER jQuery and after The Checkout module's scripts.
- *
- *   Example — in your theme's custom.js or at the bottom of checkout.tpl:
- *
- *     <script src="{$urls.theme_assets}js/stripe-popup-fix.js"></script>
- */
-
 (function () {
   'use strict';
 
-  /* ------------------------------------------------------------------ */
-  /* Selectors — adjust if your theme uses different class names          */
-  /* ------------------------------------------------------------------ */
+  /* ------------------------------------------------------------------
+   * Selectors
+   * ------------------------------------------------------------------ */
 
-  /**
-   * The Checkout module popup container.
-   * Inspect the DOM on your site and update this selector to match the
-   * exact element that wraps the popup (modal overlay + content).
-   * Common selectors used by The Checkout module:
-   *   '.tc-modal', '#tc-order-popup', '.checkout-popup-overlay'
-   * The fallback scans for any visible overlay that contains "Processing".
-   */
   var POPUP_SELECTORS = [
     '.tc-modal',
     '#tc-order-popup',
@@ -61,12 +18,6 @@
     '[class*="overlay"]'
   ];
 
-  /**
-   * The element wrapping Stripe's Payment Element on the page.
-   * Stripe injects iframes inside whatever container your theme/module uses.
-   * Common selectors:
-   *   '#payment-element', '.stripe-payment-element', '#stripe-form'
-   */
   var STRIPE_CONTAINER_SELECTORS = [
     '#payment-element',
     '.stripe-payment-element',
@@ -76,13 +27,10 @@
     '[class*="stripe"]'
   ];
 
-  /* ------------------------------------------------------------------ */
-  /* Helpers                                                              */
-  /* ------------------------------------------------------------------ */
+  /* ------------------------------------------------------------------
+   * Helpers
+   * ------------------------------------------------------------------ */
 
-  /**
-   * Find the first element from a list of selectors that exists in the DOM.
-   */
   function findFirst(selectors) {
     for (var i = 0; i < selectors.length; i++) {
       var el = document.querySelector(selectors[i]);
@@ -91,10 +39,6 @@
     return null;
   }
 
-  /**
-   * Find the blocking popup even when we don't know its exact selector:
-   * look for any visible element that contains text matching "Processing".
-   */
   function findProcessingPopup() {
     var candidates = document.querySelectorAll(POPUP_SELECTORS.join(', '));
     for (var i = 0; i < candidates.length; i++) {
@@ -106,164 +50,146 @@
     return null;
   }
 
-  /**
-   * Close The Checkout module popup.
-   * Tries the most common patterns:
-   *   1. Click a close/dismiss button inside the popup.
-   *   2. Trigger common modal-close methods (Bootstrap, Remodal, etc.).
-   *   3. Force-hide the popup element.
-   */
   function closePopup(popup) {
     if (!popup) return;
 
-    /* 1. Click an explicit close button */
     var closeBtn = popup.querySelector(
       '.close, .popup-close, .modal-close, [data-dismiss="modal"], ' +
       '[data-remodal-action="close"], .mfp-close, .tc-close, ' +
       '[aria-label*="close" i], [title*="close" i], .fancybox-close'
     );
-    if (closeBtn) {
-      closeBtn.click();
-      return;
-    }
+    if (closeBtn) { closeBtn.click(); return; }
 
-    /* 2. Trigger jQuery/plugin close methods */
     if (typeof jQuery !== 'undefined') {
       var $popup = jQuery(popup);
-      /* Bootstrap */
-      if (typeof $popup.modal === 'function') {
-        $popup.modal('hide');
-        return;
-      }
-      /* Remodal */
-      if (typeof $popup.remodal === 'function') {
-        try { $popup.remodal().close(); return; } catch (e) {}
-      }
-      /* Magnific Popup */
-      if (jQuery.magnificPopup && jQuery.magnificPopup.instance) {
-        jQuery.magnificPopup.close();
-        return;
-      }
-      /* FancyBox */
-      if (typeof jQuery.fancybox === 'object' && typeof jQuery.fancybox.close === 'function') {
-        jQuery.fancybox.close();
-        return;
-      }
+      if (typeof $popup.modal === 'function') { $popup.modal('hide'); return; }
+      try { if (typeof $popup.remodal === 'function') { $popup.remodal().close(); return; } } catch (e) {}
+      if (jQuery.magnificPopup && jQuery.magnificPopup.instance) { jQuery.magnificPopup.close(); return; }
+      if (typeof jQuery.fancybox === 'object' && typeof jQuery.fancybox.close === 'function') { jQuery.fancybox.close(); return; }
     }
 
-    /* 3. Force hide as a last resort */
     popup.style.display = 'none';
     popup.style.visibility = 'hidden';
     popup.setAttribute('aria-hidden', 'true');
 
-    /* Also hide any separate overlay */
     var overlay = document.querySelector(
       '.modal-backdrop, .mfp-bg, .fancybox-bg, .remodal-bg, ' +
       '[class*="overlay"]:not([class*="stripe"])'
     );
-    if (overlay) {
-      overlay.style.display = 'none';
-    }
+    if (overlay) { overlay.style.display = 'none'; }
 
-    /* Restore body scroll that modal plugins typically lock */
     document.body.style.overflow = '';
     document.body.classList.remove('modal-open', 'remodal-is-opened', 'compensate-for-scrollbar');
   }
 
-  /**
-   * Smoothly scroll to an element.
-   */
+  /* Safari-safe scroll to element */
   function scrollToElement(el) {
     if (!el) return;
+    var top = el.getBoundingClientRect().top + window.pageYOffset - 80;
     try {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      window.scrollTo({ top: top, behavior: 'smooth' });
     } catch (e) {
-      window.scrollTo(0, el.getBoundingClientRect().top + window.pageYOffset - 80);
+      window.scrollTo(0, top);
     }
   }
 
-  /* ------------------------------------------------------------------ */
-  /* Core fix logic                                                       */
-  /* ------------------------------------------------------------------ */
+  /* ------------------------------------------------------------------
+   * Detect Stripe elements — iframes OR named containers
+   * Safari sometimes loads Stripe differently, so we check both
+   * ------------------------------------------------------------------ */
 
-  /**
-   * Start watching the DOM for Stripe payment element iframes.
-   * Stripe.js injects <iframe> elements inside the payment container.
-   * As soon as the first one appears we know the form is ready.
-   */
-  function watchForStripeElement() {
-    var observer = new MutationObserver(function (mutations) {
-      for (var m = 0; m < mutations.length; m++) {
-        var nodes = mutations[m].addedNodes;
-        for (var n = 0; n < nodes.length; n++) {
-          var node = nodes[n];
+  function stripeIsVisible() {
+    /* 1. Stripe iframes already in the DOM */
+    var iframes = document.querySelectorAll('iframe');
+    for (var i = 0; i < iframes.length; i++) {
+      if (/stripe\.com/i.test(iframes[i].src || '')) return true;
+    }
 
-          /* Direct iframe from Stripe (src contains "stripe.com" or "js.stripe.com") */
-          if (node.nodeType === 1) {
-            var isStripeIframe = (
-              node.tagName === 'IFRAME' &&
-              node.src &&
-              /stripe\.com/i.test(node.src)
-            );
+    /* 2. Stripe container with actual content (not empty) */
+    var container = findFirst(STRIPE_CONTAINER_SELECTORS);
+    if (container && container.children.length > 0) return true;
 
-            /* Or a container holding Stripe iframes */
-            var containsStripeIframe = (
-              typeof node.querySelector === 'function' &&
-              node.querySelector('iframe[src*="stripe.com"]')
-            );
+    /* 3. Stripe-injected elements by class */
+    if (document.querySelector('.__PrivateStripeElement, .StripeElement')) return true;
 
-            if (isStripeIframe || containsStripeIframe) {
-              observer.disconnect();
-              onStripeElementReady();
-              return;
-            }
-          }
-        }
-      }
-    });
-
-    observer.observe(document.body, { childList: true, subtree: true });
-
-    /* Safety timeout: if Stripe never renders (e.g. different payment
-       method selected), stop watching after 30 s to avoid memory leaks. */
-    setTimeout(function () { observer.disconnect(); }, 30000);
+    return false;
   }
 
-  /**
-   * Called once Stripe's payment iframes appear in the DOM.
-   */
+  /* ------------------------------------------------------------------
+   * Core: watch DOM for Stripe + close popup when ready
+   * ------------------------------------------------------------------ */
+
+  var alreadyHandled = false;
+
   function onStripeElementReady() {
-    /* Small delay to let the element fully paint */
+    if (alreadyHandled) return;
+    alreadyHandled = true;
+
     setTimeout(function () {
       var popup = findProcessingPopup();
       closePopup(popup);
 
+      /* On Safari scrollIntoView with smooth is unreliable — use scrollTo */
       var stripeContainer = findFirst(STRIPE_CONTAINER_SELECTORS);
+      if (!stripeContainer) {
+        stripeContainer = document.querySelector('.__PrivateStripeElement, .StripeElement');
+        if (stripeContainer) stripeContainer = stripeContainer.closest('form, section, div') || stripeContainer;
+      }
       scrollToElement(stripeContainer);
-    }, 300);
+    }, 400);
   }
 
-  /* ------------------------------------------------------------------ */
-  /* Entry point: hook into The Checkout module's PAGARE button          */
-  /* ------------------------------------------------------------------ */
+  function watchForStripeElement() {
+    alreadyHandled = false;
 
-  /**
-   * Wait for The Checkout popup "PAGARE" button to appear and hook into it.
-   * We start watching the DOM for Stripe iframes the moment the customer
-   * clicks the button (= the moment the order is submitted).
-   */
+    /* Already present? (Safari may render synchronously) */
+    if (stripeIsVisible()) {
+      onStripeElementReady();
+      return;
+    }
+
+    var observer = new MutationObserver(function (mutations) {
+      if (stripeIsVisible()) {
+        observer.disconnect();
+        onStripeElementReady();
+      }
+    });
+
+    observer.observe(document.body, { childList: true, subtree: true, attributes: true });
+
+    /* Fallback polling — Safari sometimes misses MutationObserver events
+       for cross-origin iframes. Check every 300 ms for up to 15 seconds. */
+    var attempts = 0;
+    var poll = setInterval(function () {
+      attempts++;
+      if (stripeIsVisible()) {
+        clearInterval(poll);
+        observer.disconnect();
+        onStripeElementReady();
+        return;
+      }
+      if (attempts >= 50) clearInterval(poll); /* stop after 15 s */
+    }, 300);
+
+    /* Hard stop */
+    setTimeout(function () {
+      observer.disconnect();
+      clearInterval(poll);
+    }, 30000);
+  }
+
+  /* ------------------------------------------------------------------
+   * Hook into the PAGARE button
+   * ------------------------------------------------------------------ */
+
   function hookPayButton() {
     var observer = new MutationObserver(function () {
-      /* Look for the PAGARE / pay button inside the popup.
-         The Checkout module typically uses a button or anchor with the
-         order total inside the popup. */
       var payBtn = document.querySelector(
         '.tc-pay-button, .checkout-pay-btn, ' +
         '[class*="pay-button"], [class*="pagare"], ' +
         'button[class*="popup"], a[class*="popup"]'
       );
 
-      /* Fallback: any button inside a visible popup that contains a price */
       if (!payBtn) {
         var allButtons = document.querySelectorAll('button, a[href="#"], a[href="javascript:void(0)"]');
         for (var i = 0; i < allButtons.length; i++) {
@@ -277,26 +203,22 @@
 
       if (payBtn && !payBtn._stripeFixHooked) {
         payBtn._stripeFixHooked = true;
-        payBtn.addEventListener('click', function () {
-          /* Start watching for Stripe iframes as soon as the user clicks pay */
-          watchForStripeElement();
+        /* Use both click and touchend for Safari on iOS */
+        ['click', 'touchend'].forEach(function (evt) {
+          payBtn.addEventListener(evt, function () {
+            watchForStripeElement();
+          }, { passive: true });
         });
         observer.disconnect();
       }
     });
 
     observer.observe(document.body, { childList: true, subtree: true });
-
-    /* Also hook if the button is already present (page already rendered) */
-    setTimeout(function () {
-      var evt = new Event('DOMContentLoaded');
-      observer.takeRecords(); /* flush */
-    }, 500);
   }
 
-  /* ------------------------------------------------------------------ */
-  /* Bootstrap                                                            */
-  /* ------------------------------------------------------------------ */
+  /* ------------------------------------------------------------------
+   * Bootstrap
+   * ------------------------------------------------------------------ */
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', hookPayButton);
   } else {
